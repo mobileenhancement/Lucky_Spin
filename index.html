@@ -106,27 +106,30 @@ const full=()=>G.map(g=>g.q);
 const stock={};SHOPS.forEach(s=>stock[s]=full());
 let shop=SHOPS.includes(role)?role:SHOPS[0],db=null,rot=0,busy=false,won=-1,tries=0;
 
-/* storage: local fallback + shared db */
+/* storage: Firebase Realtime Database (shared by all devices) with local fallback */
+const FB_URL='https://lucky-spin-6df42-default-rtdb.asia-southeast1.firebasedatabase.app/'; /* e.g. https://lucky-spin-xxxx-default-rtdb.asia-southeast1.firebasedatabase.app */
+const FB=/^https:\/\//.test(FB_URL)?FB_URL.replace(/\/+$/,''):'';
+let pend=0,ready=false;
 try{const l=JSON.parse(localStorage.getItem('luckyspin')||'null');if(l)SHOPS.forEach(s=>{if(Array.isArray(l[s])&&l[s].length===N)stock[s]=l[s]})}catch(e){}
 const saveLocal=()=>{try{localStorage.setItem('luckyspin',JSON.stringify(stock))}catch(e){}};
-async function write(s){
-  saveLocal();
-  if(!db)return;
-  try{await db.doc('stock/'+s).set({rem:stock[s],t:Date.now()})}catch(e){$('msg').textContent='Could not sync stock – check connection'}
-}
-(async()=>{
+async function fbSet(path,val){pend++;try{const r=await fetch(FB+'/'+path+'.json',{method:'PUT',body:JSON.stringify(val)});if(!r.ok)throw 0;$('dot').classList.add('live')}catch(e){$('dot').classList.remove('live');$('msg').textContent='Could not sync stock – check connection'}finally{pend--}}
+function write(s){saveLocal();if(FB)return fbSet('stock/'+s+'/rem',stock[s])}
+function inc(s,i){saveLocal();if(FB&&ready)return fbSet('stock/'+s+'/rem/'+i,{'.sv':{increment:-1}})}
+async function poll(){
+  if(!FB||pend>0)return;
   try{
-    const c=await window.claude.use('db');if(!c)return;db=c;
-    const timer=setTimeout(()=>$('dot').classList.remove('live'),10000);
-    db.collection('stock').onSnapshot(snap=>{
-      clearTimeout(timer);
-      snap.docs.forEach(d=>{const r=d.data()&&d.data().rem;if(SHOPS.includes(d.id)&&Array.isArray(r)&&r.length===N){
-        if(d.id===shop&&won>=0&&r[won]<=0)return; stock[d.id]=r}});
-      if(!snap.metadata.fromCache)$('dot').classList.add('live');
-      saveLocal();render()
-    },()=>$('dot').classList.remove('live'));
-  }catch(e){}
-})();
+    const r=await fetch(FB+'/stock.json',{cache:'no-store'});if(!r.ok)throw 0;const d=await r.json()||{};
+    for(const s of SHOPS){
+      const rem=d[s]&&d[s].rem,miss={};
+      const arr=G.map((g,i)=>{const v=rem?rem[i]:undefined;if(typeof v==='number')return Math.max(0,v);miss[i]=g.q;return g.q});
+      if(Object.keys(miss).length)fetch(FB+'/stock/'+s+'/rem.json',{method:'PATCH',body:JSON.stringify(miss)}).catch(()=>{});
+      if(!(s===shop&&won>=0&&arr[won]<=0))stock[s]=arr;
+    }
+    ready=true;$('dot').classList.add('live');saveLocal();
+    const a=document.activeElement;if(!(a&&a.closest&&a.closest('#items')))render();
+  }catch(e){$('dot').classList.remove('live')}
+}
+if(FB){poll();setInterval(poll,3000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()})}
 
 /* wheel */
 const cv=$('wheel'),c=cv.getContext('2d');
@@ -205,7 +208,7 @@ $('claim').onclick=async()=>{
   if(won<0)return;const s=shop,i=won;won=-1;
   stock[s]=stock[s].map((q,k)=>k===i?Math.max(0,q-1):q);
   $('result').hidden=true;$('msg').textContent=G[i].n+' – '+stock[s][i]+' left at '+s;
-  render();draw();await write(s);
+  render();draw();await inc(s,i);
 };
 $('spin').onclick=spin;
 
